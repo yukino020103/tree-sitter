@@ -593,6 +593,16 @@ unsafe extern "C" {
     ) -> *mut TSQuery;
 }
 unsafe extern "C" {
+    #[doc = " Create a new query like [`ts_query_new`], but skip the analysis of its\n patterns against the language's parse table when matching doesn't depend on\n it. The analysis dominates the cost for large grammars.\n\n A cursor read only through [`ts_query_cursor_next_match`] returns the same\n matches in the same order as for a query from [`ts_query_new`], unless it\n exceeds its match limit.\n When the analysis is skipped:\n - A pattern that can never match is accepted instead of being reported as\n   `TSQueryErrorStructure`. Check the source with [`ts_query_new`] beforehand,\n   such as in a test.\n - [`ts_query_is_pattern_guaranteed_at_step`] isn't informative.\n - [`ts_query_cursor_next_capture`] may look further ahead, return captures in a\n   different order and return the same capture more than once.\n\n The analysis still runs if a node other than a wildcard has children or an\n anchored next sibling but no captures on or inside it, or if it is needed to\n match a pattern with multiple root nodes within a range."]
+    pub fn ts_query_new_unanalyzed(
+        language: *const TSLanguage,
+        source: *const ::core::ffi::c_char,
+        source_len: u32,
+        error_offset: *mut u32,
+        error_type: *mut TSQueryError,
+    ) -> *mut TSQuery;
+}
+unsafe extern "C" {
     #[doc = " Delete a query, freeing all of the memory that it used."]
     pub fn ts_query_delete(self_: *mut TSQuery);
 }
