@@ -1654,7 +1654,36 @@ static void ts_query__dump_steps(const TSQuery *self, const char *label) {
 }
 #endif
 
-static bool ts_query__analyze_patterns(TSQuery *self, uint32_t *error_offset) {
+// Check whether `ts_query_cursor_next_match` can read `parent_pattern_guaranteed`
+// through `ts_query__step_is_fallible`. The cursor only asks about steps without
+// captures, and wildcard steps are fallible regardless. This requires
+// `contains_captures` to be computed.
+static bool ts_query__matching_uses_guarantees(const TSQuery *self) {
+  for (uint32_t i = 0; i < self->steps.size; i++) {
+    const QueryStep *step = array_get(&self->steps, i);
+    if (
+      step->depth == PATTERN_DONE_MARKER ||
+      step->is_dead_end ||
+      step->contains_captures ||
+      step->symbol == WILDCARD_SYMBOL
+    ) continue;
+    uint32_t j = i + 1;
+    while (array_get(&self->steps, j)->is_pass_through) j++;
+    const QueryStep *next_step = array_get(&self->steps, j);
+    if (
+      next_step->depth != PATTERN_DONE_MARKER &&
+      (next_step->depth > step->depth ||
+          (next_step->depth == step->depth && next_step->is_immediate))
+    ) return true;
+  }
+  return false;
+}
+
+static bool ts_query__analyze_patterns(
+  TSQuery *self,
+  uint32_t *error_offset,
+  bool allow_unanalyzed
+) {
   Array(uint16_t) non_rooted_pattern_start_steps = array_new();
   for (uint32_t i = 0; i < self->pattern_map.size; i++) {
     PatternEntry *pattern = array_get(&self->pattern_map, i);
@@ -1738,6 +1767,24 @@ static bool ts_query__analyze_patterns(TSQuery *self, uint32_t *error_offset) {
         }
       }
     }
+  }
+
+  // Skip the parse table analysis if matching can't depend on it, and treat every
+  // step as fallible, as when the analysis of a pattern aborts. Rootless patterns
+  // need the analysis because range-restricted cursors rely on the repetition
+  // symbols it finds.
+  if (
+    allow_unanalyzed &&
+    non_rooted_pattern_start_steps.size == 0 &&
+    !ts_query__matching_uses_guarantees(self)
+  ) {
+    for (uint32_t i = 0; i < self->steps.size; i++) {
+      QueryStep *step = array_get(&self->steps, i);
+      if (step->depth == PATTERN_DONE_MARKER || step->is_dead_end) continue;
+      step->parent_pattern_guaranteed = false;
+      step->root_pattern_guaranteed = false;
+    }
+    goto supertype_cleanup;
   }
 
   // For every parent symbol in the query, initialize an 'analysis subgraph'.
@@ -3027,12 +3074,13 @@ static TSQueryError ts_query__parse_pattern(
   return 0;
 }
 
-TSQuery *ts_query_new(
+static TSQuery *ts_query__new(
   const TSLanguage *language,
   const char *source,
   uint32_t source_len,
   uint32_t *error_offset,
-  TSQueryError *error_type
+  TSQueryError *error_type,
+  bool allow_unanalyzed
 ) {
   if (
     !language ||
@@ -3203,7 +3251,7 @@ TSQuery *ts_query_new(
     ts_query__dump_steps(self, "post-parse");
   #endif
 
-  if (!ts_query__analyze_patterns(self, error_offset)) {
+  if (!ts_query__analyze_patterns(self, error_offset, allow_unanalyzed)) {
     *error_type = TSQueryErrorStructure;
     ts_query_delete(self);
     return NULL;
@@ -3215,6 +3263,26 @@ TSQuery *ts_query_new(
 
   array_delete(&self->string_buffer);
   return self;
+}
+
+TSQuery *ts_query_new(
+  const TSLanguage *language,
+  const char *source,
+  uint32_t source_len,
+  uint32_t *error_offset,
+  TSQueryError *error_type
+) {
+  return ts_query__new(language, source, source_len, error_offset, error_type, false);
+}
+
+TSQuery *ts_query_new_unanalyzed(
+  const TSLanguage *language,
+  const char *source,
+  uint32_t source_len,
+  uint32_t *error_offset,
+  TSQueryError *error_type
+) {
+  return ts_query__new(language, source, source_len, error_offset, error_type, true);
 }
 
 void ts_query_delete(TSQuery *self) {

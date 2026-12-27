@@ -936,6 +936,34 @@ TSQuery *ts_query_new(
 );
 
 /**
+ * Create a new query like [`ts_query_new`], but skip the analysis of its
+ * patterns against the language's parse table when matching doesn't depend on
+ * it. The analysis dominates the cost for large grammars.
+ *
+ * A cursor read only through [`ts_query_cursor_next_match`] returns the same
+ * matches in the same order as for a query from [`ts_query_new`], unless it
+ * exceeds its match limit.
+ * When the analysis is skipped:
+ * - A pattern that can never match is accepted instead of being reported as
+ *   `TSQueryErrorStructure`. Check the source with [`ts_query_new`] beforehand,
+ *   such as in a test.
+ * - [`ts_query_is_pattern_guaranteed_at_step`] isn't informative.
+ * - [`ts_query_cursor_next_capture`] may look further ahead, return captures in a
+ *   different order and return the same capture more than once.
+ *
+ * The analysis still runs if a node other than a wildcard has children or an
+ * anchored next sibling but no captures on or inside it, or if it is needed to
+ * match a pattern with multiple root nodes within a range.
+ */
+TSQuery *ts_query_new_unanalyzed(
+  const TSLanguage *language,
+  const char *source,
+  uint32_t source_len,
+  uint32_t *error_offset,
+  TSQueryError *error_type
+);
+
+/**
  * Delete a query, freeing all of the memory that it used.
  */
 void ts_query_delete(TSQuery *self);
