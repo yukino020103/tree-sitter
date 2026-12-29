@@ -355,6 +355,51 @@ static Subtree iterator_prev_external_token(Iterator *self) {
   return self->prev_external_subtree;
 }
 
+// Check whether the parent of the entry at `index` is hidden and begins with
+// that entry. Like `iterator_tree_is_visible`, this accounts for aliases.
+static bool iterator_begins_hidden_parent(const Iterator *self, uint32_t index) {
+  if (index < 2 || array_get(&self->cursor.stack, index)->child_index > 0) return false;
+  const TreeCursorEntry *parent = array_get(&self->cursor.stack, index - 1);
+  const Subtree *grandparent = array_get(&self->cursor.stack, index - 2)->subtree;
+  return !ts_subtree_visible(*parent->subtree) && !ts_language_alias_at(
+    self->language,
+    grandparent->ptr->production_id,
+    parent->structural_child_index
+  );
+}
+
+// Move both iterators up to the largest hidden subtree that begins with their
+// current nodes and that both trees share. Long lists are stored as nested
+// hidden repetitions, and an edit leaves most of those untouched.
+static bool iterator_ascend_to_shared(Iterator *old_iter, Iterator *new_iter) {
+  if (!iterator_tree_is_visible(old_iter) || !iterator_tree_is_visible(new_iter)) return false;
+  uint32_t old_index = old_iter->cursor.stack.size - 1;
+  uint32_t new_index = new_iter->cursor.stack.size - 1;
+  while (
+    iterator_begins_hidden_parent(old_iter, old_index) &&
+    iterator_begins_hidden_parent(new_iter, new_index)
+  ) {
+    const TreeCursorEntry *old_parent = array_get(&old_iter->cursor.stack, old_index - 1);
+    const TreeCursorEntry *new_parent = array_get(&new_iter->cursor.stack, new_index - 1);
+    if (
+      old_parent->subtree->ptr != new_parent->subtree->ptr ||
+      old_parent->position.bytes != new_parent->position.bytes ||
+      ts_subtree_has_changes(*old_parent->subtree)
+    ) break;
+    old_index--;
+    new_index--;
+  }
+  if (old_index == old_iter->cursor.stack.size - 1) return false;
+
+  if (!old_iter->in_padding) old_iter->visible_depth--;
+  if (!new_iter->in_padding) new_iter->visible_depth--;
+  old_iter->in_padding = false;
+  new_iter->in_padding = false;
+  old_iter->cursor.stack.size = old_index + 1;
+  new_iter->cursor.stack.size = new_index + 1;
+  return true;
+}
+
 typedef enum {
   IteratorDiffers,
   IteratorMayDiffer,
@@ -466,8 +511,16 @@ uint32_t ts_subtree_get_changed_ranges(
     puts("");
     #endif
 
-    // Compare the old and new subtrees.
-    IteratorComparison comparison = iterator_compare(&old_iter, &new_iter);
+    // Compare the old and new subtrees. A hidden subtree they share matches
+    // without comparing the visible nodes inside it.
+    bool is_shared =
+      included_range_differences->size == 0 &&
+      old_iter.visible_depth == new_iter.visible_depth &&
+      old_iter.in_padding == new_iter.in_padding &&
+      iterator_ascend_to_shared(&old_iter, &new_iter);
+    IteratorComparison comparison = is_shared
+      ? IteratorMatches
+      : iterator_compare(&old_iter, &new_iter);
 
     // Even if the two subtrees appear to be identical, they could differ
     // internally if they contain a range of text that was previously
